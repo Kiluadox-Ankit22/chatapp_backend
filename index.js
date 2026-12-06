@@ -43,6 +43,34 @@ const io = new Server(server, {
 app.use(cors(corsOptions));
 app.use(express.json());
 
+// Cached MongoDB connection helper (supports both persistent server & Vercel serverless)
+let connectionPromise = null;
+const connectDB = async () => {
+  if (mongoose.connection.readyState === 1) return;
+  if (!connectionPromise) {
+    connectionPromise = mongoose.connect(process.env.MONGODB_URI)
+      .then(() => {
+        console.log('✅ Connected to MongoDB');
+      })
+      .catch((err) => {
+        connectionPromise = null;
+        throw err;
+      });
+  }
+  await connectionPromise;
+};
+
+// Ensure DB connection before API routes in serverless environments
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/health') return next();
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    res.status(500).json({ message: 'Database connection failed' });
+  }
+});
+
 // Routes
 app.get('/', (req, res) => res.json({ status: 'OK', service: 'NexChat Backend' }));
 app.use('/api/auth', authRoutes);
@@ -155,16 +183,19 @@ io.on('connection', async (socket) => {
   });
 });
 
-// MongoDB connection
-mongoose.connect(process.env.MONGODB_URI)
-  .then(() => {
-    console.log('✅ Connected to MongoDB');
-    const PORT = process.env.PORT || 5000;
-    server.listen(PORT, () => {
-      console.log(`🚀 Server running on http://localhost:${PORT}`);
+// Start persistent HTTP + Socket.IO server when not running on Vercel serverless
+if (!process.env.VERCEL) {
+  connectDB()
+    .then(() => {
+      const PORT = process.env.PORT || 5000;
+      server.listen(PORT, () => {
+        console.log(`🚀 Server running on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('❌ MongoDB connection error:', err.message);
+      process.exit(1);
     });
-  })
-  .catch((err) => {
-    console.error('❌ MongoDB connection error:', err.message);
-    process.exit(1);
-  });
+}
+
+module.exports = app;
